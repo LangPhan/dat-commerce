@@ -17,3 +17,10 @@ test-results/
 .agents/
 SKILL.md
 skills-lock.json
+# Demo video generated media (reproducible via apps/demo-video scripts)
+apps/demo-video/public/captures/*.mp4
+apps/demo-video/public/captures/*.webm
+apps/demo-video/public/captures/*.png
+apps/demo-video/public/audio/*.wav
+apps/demo-video/out/
+apps/demo-video*
