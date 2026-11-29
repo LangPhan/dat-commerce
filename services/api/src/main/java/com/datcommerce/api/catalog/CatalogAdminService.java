@@ -665,9 +665,18 @@ public class CatalogAdminService {
                 .filter(p -> {
                     if (!StringUtils.hasText(q)) return true;
                     String needle = q.trim().toLowerCase(Locale.ROOT);
-                    return p.getName().toLowerCase(Locale.ROOT).contains(needle)
-                            || p.getBrand().toLowerCase(Locale.ROOT).contains(needle)
-                            || p.getSlug().toLowerCase(Locale.ROOT).contains(needle);
+                    String name = p.getName() != null ? p.getName().toLowerCase(Locale.ROOT) : "";
+                    String brandVal = p.getBrand() != null ? p.getBrand().toLowerCase(Locale.ROOT) : "";
+                    String slug = p.getSlug() != null ? p.getSlug().toLowerCase(Locale.ROOT) : "";
+                    String desc = p.getDescription() != null ? p.getDescription().toLowerCase(Locale.ROOT) : "";
+                    boolean catMatch = p.getCategories() != null && p.getCategories().stream().anyMatch(c ->
+                            (c.getName() != null && c.getName().toLowerCase(Locale.ROOT).contains(needle))
+                                    || (c.getSlug() != null && c.getSlug().toLowerCase(Locale.ROOT).contains(needle)));
+                    return name.contains(needle)
+                            || brandVal.contains(needle)
+                            || slug.contains(needle)
+                            || desc.contains(needle)
+                            || catMatch;
                 })
                 .toList();
         return assembleProducts(storeId, filtered);

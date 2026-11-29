@@ -64,10 +64,9 @@ public class CatalogStoreService {
                 .filter(p -> {
                     if (!StringUtils.hasText(categorySlugOrName)) return true;
                     String needle = categorySlugOrName.trim().toLowerCase(Locale.ROOT);
-                    return p.categories().stream().anyMatch(c ->
-                            c.slug().equalsIgnoreCase(needle) || c.name().equalsIgnoreCase(needle));
+                    return p.categories() != null && p.categories().stream().anyMatch(c -> matchesCategoryNeedle(c, needle));
                 })
-                .filter(p -> !StringUtils.hasText(brand) || p.brand().equalsIgnoreCase(brand.trim()))
+                .filter(p -> !StringUtils.hasText(brand) || (p.brand() != null && p.brand().equalsIgnoreCase(brand.trim())))
                 .toList();
 
         List<CatalogDtos.FacetDto> facets = computeFacets(inScope);
@@ -82,20 +81,11 @@ public class CatalogStoreService {
             });
         }
 
+        BigDecimal effectiveMaxPrice = (maxPrice != null && maxPrice.compareTo(BigDecimal.ZERO) > 0) ? maxPrice : null;
+
         List<CatalogDtos.ProductDto> filtered = inScope.stream()
-                .filter(p -> maxPrice == null || p.minPrice().compareTo(maxPrice) <= 0)
-                .filter(p -> {
-                    if (!StringUtils.hasText(q)) return true;
-                    String needle = q.trim().toLowerCase(Locale.ROOT);
-                    String searchableAttrs = p.attributes().stream()
-                            .filter(CatalogDtos.ProductAttributeDto::searchable)
-                            .map(CatalogDtos.ProductAttributeDto::displayValue)
-                            .reduce("", (a, b) -> a + " " + b);
-                    String haystack = (p.name() + " " + p.brand() + " " + p.description() + " "
-                            + p.categories().stream().map(CatalogDtos.CategoryRefDto::name).reduce("", (a, b) -> a + " " + b)
-                            + " " + searchableAttrs).toLowerCase(Locale.ROOT);
-                    return haystack.contains(needle);
-                })
+                .filter(p -> effectiveMaxPrice == null || (p.minPrice() != null && p.minPrice().compareTo(effectiveMaxPrice) <= 0))
+                .filter(p -> matchesQuery(p, q))
                 .filter(p -> attrFilters.entrySet().stream().allMatch(f -> matchesAttribute(p, f.getKey(), f.getValue())))
                 .toList();
 
@@ -152,6 +142,142 @@ public class CatalogStoreService {
     @Transactional(readOnly = true)
     public List<CatalogDtos.CollectionDto> listCollections() {
         return catalogAdminService.listCollections(defaultStoreId());
+    }
+
+    private static boolean matchesCategoryNeedle(CatalogDtos.CategoryRefDto c, String needle) {
+        if (c == null || !StringUtils.hasText(needle)) return false;
+        String slug = safeLower(c.slug());
+        String name = safeLower(c.name());
+        if (slug.equals(needle) || name.equals(needle)) {
+            return true;
+        }
+        String normNeedle = normalizeSlugToken(needle);
+        String normSlug = normalizeSlugToken(slug);
+        String normName = normalizeSlugToken(name);
+        if (normSlug.equals(normNeedle) || normName.equals(normNeedle)) {
+            return true;
+        }
+        String stemNeedle = singularize(normNeedle);
+        return stemNeedle.length() >= 3
+                && (singularize(normSlug).equals(stemNeedle) || singularize(normName).equals(stemNeedle));
+    }
+
+    private static boolean matchesQuery(CatalogDtos.ProductDto p, String q) {
+        if (!StringUtils.hasText(q)) return true;
+        String needle = q.trim().toLowerCase(Locale.ROOT);
+        String haystack = buildSearchHaystack(p);
+        if (haystack.contains(needle)) {
+            return true;
+        }
+        String compactHaystack = compactAlnum(haystack);
+        String[] rawTokens = needle.split("[\\s,;/|]+");
+        boolean hasToken = false;
+        for (String raw : rawTokens) {
+            String token = raw.replaceAll("^[^\\p{L}\\p{N}]+|[^\\p{L}\\p{N}]+$", "");
+            if (token.isEmpty()) continue;
+            hasToken = true;
+            if (!tokenMatchesHaystack(token, haystack, compactHaystack)) {
+                return false;
+            }
+        }
+        return hasToken;
+    }
+
+    private static String buildSearchHaystack(CatalogDtos.ProductDto p) {
+        StringBuilder sb = new StringBuilder();
+        appendText(sb, p.name());
+        appendText(sb, p.brand());
+        appendText(sb, p.slug());
+        appendText(sb, p.productTypeName());
+        appendText(sb, p.productTypeCode());
+        appendText(sb, p.description());
+        if (p.categories() != null) {
+            for (CatalogDtos.CategoryRefDto c : p.categories()) {
+                if (c != null) {
+                    appendText(sb, c.name());
+                    appendText(sb, c.slug());
+                }
+            }
+        }
+        if (p.attributes() != null) {
+            for (CatalogDtos.ProductAttributeDto a : p.attributes()) {
+                if (a != null && a.searchable()) {
+                    appendText(sb, a.name());
+                    appendText(sb, a.displayValue());
+                }
+            }
+        }
+        if (p.variants() != null) {
+            for (CatalogDtos.VariantDto v : p.variants()) {
+                if (v != null && "ACTIVE".equalsIgnoreCase(v.status())) {
+                    appendText(sb, v.title());
+                    appendText(sb, v.sku());
+                }
+            }
+        }
+        return sb.toString().toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean tokenMatchesHaystack(String token, String haystack, String compactHaystack) {
+        if (haystack.contains(token)) {
+            return true;
+        }
+        String stem = singularize(token);
+        if (!stem.equals(token) && stem.length() >= 3 && haystack.contains(stem)) {
+            return true;
+        }
+        String compactToken = compactAlnum(token);
+        if (compactToken.length() >= 2 && (!compactToken.equals(token) || containsLetterAndDigit(compactToken))
+                && compactHaystack.contains(compactToken)) {
+            return true;
+        }
+        return false;
+    }
+
+    private static void appendText(StringBuilder sb, String value) {
+        if (StringUtils.hasText(value)) {
+            if (!sb.isEmpty()) sb.append(' ');
+            sb.append(value.trim());
+        }
+    }
+
+    private static String safeLower(String value) {
+        return value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static String normalizeSlugToken(String value) {
+        return safeLower(value).replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
+    }
+
+    private static String compactAlnum(String value) {
+        return value == null ? "" : value.replaceAll("[^\\p{L}\\p{N}]+", "");
+    }
+
+    private static boolean containsLetterAndDigit(String value) {
+        boolean hasLetter = false;
+        boolean hasDigit = false;
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (Character.isLetter(ch)) hasLetter = true;
+            else if (Character.isDigit(ch)) hasDigit = true;
+            if (hasLetter && hasDigit) return true;
+        }
+        return false;
+    }
+
+    private static String singularize(String token) {
+        if (token == null || token.length() < 4) return token == null ? "" : token;
+        if (token.endsWith("ies") && token.length() >= 5) {
+            return token.substring(0, token.length() - 3) + "y";
+        }
+        if (token.endsWith("ches") || token.endsWith("shes") || token.endsWith("xes")
+                || token.endsWith("zes") || token.endsWith("sses")) {
+            return token.substring(0, token.length() - 2);
+        }
+        if (token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") && !token.endsWith("is")) {
+            return token.substring(0, token.length() - 1);
+        }
+        return token;
     }
 
     private static boolean matchesAttribute(CatalogDtos.ProductDto p, String key, String expectedVal) {

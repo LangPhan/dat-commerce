@@ -155,10 +155,10 @@ public class AiToolRegistry {
     // ---- Read Tools ----
 
     private Map<String, Object> execSearchProducts(AuthenticatedUser actor, Map<String, Object> args) {
-        String q = str(args.get("q")).toLowerCase(Locale.ROOT);
-        String brand = str(args.get("brand")).toLowerCase(Locale.ROOT);
-        String categorySlug = str(args.get("categorySlug")).toLowerCase(Locale.ROOT);
-        String status = str(args.get("status"));
+        String q = cleanFilter(args.get("q")).toLowerCase(Locale.ROOT);
+        String brand = cleanFilter(args.get("brand")).toLowerCase(Locale.ROOT);
+        String categorySlug = cleanFilter(args.get("categorySlug")).toLowerCase(Locale.ROOT);
+        String status = cleanFilter(args.get("status"));
 
         List<CatalogDtos.ProductDto> list = catalogAdminService.listProducts(
                 actor.storeId(),
@@ -169,7 +169,7 @@ public class AiToolRegistry {
         List<Map<String, Object>> items = list.stream()
                 .filter(p -> !StringUtils.hasText(brand) || (p.brand() != null && p.brand().equalsIgnoreCase(brand)))
                 .filter(p -> !StringUtils.hasText(categorySlug)
-                        || p.categories().stream().anyMatch(c -> c.slug().equalsIgnoreCase(categorySlug) || c.name().equalsIgnoreCase(categorySlug)))
+                        || p.categories().stream().anyMatch(c -> matchesCategory(c, categorySlug)))
                 .limit(25)
                 .map(p -> {
                     Map<String, Object> row = new LinkedHashMap<>();
@@ -848,6 +848,24 @@ public class AiToolRegistry {
         if (raw == null) return "";
         String sanitized = raw.replace("<untrusted_store_data>", "").replace("</untrusted_store_data>", "");
         return "<untrusted_store_data>" + sanitized + "</untrusted_store_data>";
+    }
+
+    private static String cleanFilter(Object o) {
+        String s = str(o);
+        if (!StringUtils.hasText(s)) return "";
+        String lower = s.toLowerCase(Locale.ROOT);
+        return ("null".equals(lower) || "none".equals(lower) || "all".equals(lower) || "any".equals(lower)) ? "" : s;
+    }
+
+    private static boolean matchesCategory(CatalogDtos.CategoryRefDto c, String needle) {
+        if (c == null || !StringUtils.hasText(needle)) return false;
+        String slug = c.slug() != null ? c.slug().toLowerCase(Locale.ROOT) : "";
+        String name = c.name() != null ? c.name().toLowerCase(Locale.ROOT) : "";
+        if (slug.equals(needle) || name.equals(needle)) return true;
+        String nStem = needle.endsWith("s") && needle.length() >= 4 ? needle.substring(0, needle.length() - 1) : needle;
+        String sStem = slug.endsWith("s") && slug.length() >= 4 ? slug.substring(0, slug.length() - 1) : slug;
+        String mStem = name.endsWith("s") && name.length() >= 4 ? name.substring(0, name.length() - 1) : name;
+        return nStem.length() >= 3 && (sStem.equals(nStem) || mStem.equals(nStem));
     }
 
     private static String str(Object o) {
